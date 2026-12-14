@@ -8,7 +8,8 @@ The password is stored only on this PC, in ~/.config/work-tracker/password (mode
     wt init [--from tracker.json]      set the password (and upload the first data)
     wt list [--all] [-q TEXT]          show tasks (open ones by default)
     wt add "title" [--status doing] [--project P] [--priority high] [--today]
-    wt set <id|words> [--status S] [--progress N] [--today] [--note TEXT] ...
+           [--start YYYY-MM-DD] [--done YYYY-MM-DD]   back-date: task goes into the week it started
+    wt set <id|words> [--status S] [--progress N] [--today] [--note TEXT] [--on YYYY-MM-DD] ...
     wt log "what changed" [--project P] [--task <id|words>]
     wt export                          print the decrypted JSON
 """
@@ -321,21 +322,46 @@ def cmd_list(a) -> str:
 
 
 def cmd_add(a) -> str:
+    # --start / --done back-date a task: it lands in the week it really started, with its real dates,
+    # and gets no history entry for today (so it does not also show up in this week's report).
+    status = a.status or ('done' if a.done_on else 'todo')
+    if a.done_on and status != 'done':
+        raise WtError('--done means the task is finished: leave out --status or use --status done')
+    for flag, d in (('--start', a.start), ('--done', a.done_on)):
+        if d and d > today():
+            raise WtError(f'{flag} {d} is in the future')
+    if a.start and a.done_on and a.done_on < a.start:
+        raise WtError(f'--done {a.done_on} is before --start {a.start}')
+    first = a.start or a.done_on or today()
+    last = a.done_on or first
+
     def op(s):
         dup = [i for i in s['items'] if norm(i['title']) == norm(a.title) and i['status'] in ('todo', 'doing')]
         if dup and not a.force:
             raise WtError(f'already open: {line(dup[0])}  (use wt set, or --force)')
-        it = make_item(title=a.title.strip(), status=a.status, priority=a.priority, project=a.project or '',
-                       detail=a.detail or '', due=a.due, today=today() if a.today else None)
-        touch(it)
+        it = make_item(title=a.title.strip(), status=status, priority=a.priority, project=a.project or '',
+                       detail=a.detail or '', due=a.due, today=today() if a.today else None,
+                       start=a.start, week=monday(first))
+        if status == 'done' and a.start and a.start < last:
+            it['status'] = 'doing'      # history: in progress from the start day ...
+            touch(it, a.start)
+            it['status'] = 'done'       # ... finished on the done day
+        touch(it, last)
         s['items'].append(it)
         return 'added ' + line(it)
     return update(op)
 
 
 def cmd_set(a) -> str:
+    day = a.on or today()
+    if day > today():
+        raise WtError(f'--on {day} is in the future')
+
     def op(s):
         it = find(s, a.ref)
+        later = [e['d'] for e in it.get('log') or [] if e['d'] > day]
+        if a.on and later:
+            raise WtError(f'{short(it)} already changed on {max(later)}, after --on {day}: use that day or later')
         before = (it['status'], it['progress'])
         if a.status:
             it['status'] = a.status
@@ -352,10 +378,12 @@ def cmd_set(a) -> str:
         if a.no_today:
             it['today'] = None
         if a.note:
-            it['notes'] = (it.get('notes', '') + f"\n{today()}: {a.note.strip()}").strip()
+            it['notes'] = (it.get('notes', '') + f"\n{day}: {a.note.strip()}").strip()
         it['reviewed'] = True
         if (it['status'], it['progress']) != before or a.today:
-            touch(it)
+            if a.status == 'done' and a.on:
+                it['done_on'] = None
+            touch(it, day)
         else:
             it['updated'] = now_iso()
         return 'updated ' + line(it)
@@ -389,11 +417,15 @@ def main(argv=None) -> int:
     x.add_argument('--json', action='store_true')
     x = sub.add_parser('add', help='add a task')
     x.add_argument('title')
-    x.add_argument('--status', choices=STATUSES, default='todo')
+    x.add_argument('--status', choices=STATUSES, help='default: todo, or done when --done is given')
     x.add_argument('--priority', choices=PRIOS, default='medium')
     x.add_argument('--project')
     x.add_argument('--detail')
     x.add_argument('--due', type=lambda v: date.fromisoformat(v).isoformat())
+    x.add_argument('--start', type=lambda v: date.fromisoformat(v).isoformat(),
+                   help='day the work started (YYYY-MM-DD); the task goes into that week')
+    x.add_argument('--done', dest='done_on', type=lambda v: date.fromisoformat(v).isoformat(),
+                   help='day it finished (YYYY-MM-DD); marks it done')
     x.add_argument('--today', action='store_true', help="put it on today's list")
     x.add_argument('--force', action='store_true', help='add even if an open task has the same title')
     x = sub.add_parser('set', help='change a task (id from `wt list`, or words from its title)')
@@ -406,6 +438,8 @@ def main(argv=None) -> int:
     x.add_argument('--detail')
     x.add_argument('--due', type=lambda v: date.fromisoformat(v).isoformat())
     x.add_argument('--note', help='append a dated note')
+    x.add_argument('--on', type=lambda v: date.fromisoformat(v).isoformat(),
+                   help='day the change really happened (YYYY-MM-DD), so past weeks show it')
     g = x.add_mutually_exclusive_group()
     g.add_argument('--today', action='store_true')
     g.add_argument('--no-today', action='store_true')

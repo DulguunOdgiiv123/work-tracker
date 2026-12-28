@@ -932,7 +932,7 @@ function viewWeek() {
       <td class="nowrap"><span class="st ${r.status}">${STATUS_EN[r.status]}</span></td>
       <td class="num">${r.progress}%</td>
       <td class="nowrap">${prioChip(r.it.priority)}</td>
-      <td>${esc(r.it.notes)}</td>
+      <td>${linkify(r.it.notes)}</td>
     </tr>`).join('');
   const days = [...new Set(log.map(e => e.d))];
   const logHtml = days.map(d => `<div class="daylog"><h4>${DAYS[parseYmd(d).getDay()]}, ${fmtShort(d)}</h4><div class="logs">${logRows(log.filter(e => e.d === d))}</div></div>`).join('');
